@@ -1,0 +1,169 @@
+import calendar
+from datetime import date, datetime, timezone, timedelta
+from html import escape
+import psycopg
+import streamlit as st
+from kalender_kerja import keterangan
+from db import tasks, save
+
+st.set_page_config(page_title="Kalender Enjiniring", layout="wide")
+BIDANG = ["SO", "MMRK", "CBM"]
+try:
+    PIC = list(st.secrets["PIC"])
+    configured = bool(st.secrets["DATABASE_URL"]) and bool(PIC)
+except (KeyError, FileNotFoundError):
+    configured = False
+if not configured:
+    st.info("Kalender menunggu pengaturan DATABASE_URL dan PIC di Streamlit Secrets.")
+    st.stop()
+BULAN = "Januari Februari Maret April Mei Juni Juli Agustus September Oktober November Desember".split()
+today = datetime.now(timezone(timedelta(hours=7))).date()
+
+def month_table(year, month, rows):
+    dates = [date(year, month, d) for d in range(1, calendar.monthrange(year, month)[1] + 1)]
+    parts = ['<div class="daily"><table><thead><tr><th>Sub pekerjaan / PIC</th>']
+    for day in dates:
+        note = keterangan(day)
+        kind = "holiday" if "Libur nasional" in note else "leave" if "Cuti bersama" in note else "weekend" if note else ""
+        weekday = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")[day.weekday()]
+        parts.append(f'<th class="{kind}" title="{day:%d/%m/%Y} {note}">{day.day}<br><small>{weekday}</small></th>')
+    parts.append("</tr></thead><tbody>")
+    group = None
+    for r in rows:
+        start, end = (date.fromisoformat(r[k]) for k in ("mulai", "tenggat"))
+        if end < dates[0] or start > dates[-1]:
+            continue
+        if r["utama"] != group:
+            group = r["utama"]
+            parts.append(f'<tr class="group"><th colspan="{len(dates)+1}">{escape(group)}</th></tr>')
+        parts.append(f'<tr><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)}<br>{start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
+        for day in dates:
+            kind = "due" if day == end else "active" if start <= day < end else ""
+            mark = "◆" if day == end else ""
+            parts.append(f'<td class="{kind}" title="{day:%d/%m/%Y} {keterangan(day)}">{mark}</td>')
+        parts.append("</tr>")
+    if group is None:
+        parts.append(f'<tr><td colspan="{len(dates)+1}">Belum ada pekerjaan pada bulan ini untuk filter terpilih.</td></tr>')
+    return "".join(parts) + "</tbody></table></div>"
+
+def days(row):
+    return (date.fromisoformat(row["tenggat"]) - today).days
+
+def label(row):
+    n = days(row)
+    if row["selesai"]:
+        return "Selesai"
+    if n < 0:
+        return f"Terlambat {abs(n)} hari"
+    return "Hari ini" if n == 0 else f"H−{n}"
+
+st.caption("PLN NUSANTARA POWER  /  UP PACITAN")
+st.title("Kalender Enjiniring")
+page = st.sidebar.radio("Menu", ["Kalender", "Tambah pekerjaan", "Ubah pekerjaan"])
+if message := st.session_state.pop("message", None):
+    st.success(message)
+rows = tasks()
+if page != "Kalender":
+    row = {}
+    if page == "Ubah pekerjaan":
+        if not rows:
+            st.info("Belum ada pekerjaan untuk diubah.")
+            st.stop()
+        lookup = {r["id"]: r for r in rows}
+        selected = st.selectbox("Pilih pekerjaan", lookup.keys(), format_func=lambda i: f"#{i} · {lookup[i]['sub']} · {lookup[i]['pic']}")
+        if st.button("Muat ulang formulir"):
+            st.session_state.pop("snapshot", None)
+        if st.session_state.get("snapshot", {}).get("id") != selected:
+            st.session_state.snapshot = lookup[selected].copy()
+        row = st.session_state.snapshot
+    form_id = f'{page}-{row.get("id")}-{row.get("versi")}-{st.session_state.get("generation", 0)}'
+    st.header(page)
+    with st.form(form_id):
+        a, b = st.columns(2)
+        bidang = a.selectbox("PIC sub bidang", BIDANG, BIDANG.index(row.get("bidang", BIDANG[0])))
+        pic = b.selectbox("PIC person", PIC, PIC.index(row.get("pic", PIC[0])))
+        utama = st.text_input("Jenis pekerjaan utama", row.get("utama", ""), placeholder="Misalnya klausul maturity", max_chars=240)
+        sub = st.text_input("Sub pekerjaan", row.get("sub", ""), placeholder="Misalnya verifikasi evidence klausul", max_chars=240)
+        a, b = st.columns(2)
+        mulai = a.date_input("Tanggal terbit / mulai", date.fromisoformat(row.get("mulai", (today if today.year == 2027 else date(2027, 1, 1)).isoformat())))
+        due = b.date_input("Deadline", date.fromisoformat(row.get("tenggat", (today if today.year == 2027 else date(2027, 1, 1)).isoformat())))
+        done = st.checkbox("Pekerjaan selesai", bool(row.get("selesai")))
+        if st.form_submit_button("Simpan pekerjaan", type="primary"):
+            if not utama.strip() or not sub.strip() or due < mulai:
+                st.error("Isi kedua nama pekerjaan dan pilih deadline pada atau setelah tanggal mulai.")
+            else:
+                try:
+                    save((utama.strip(), sub.strip(), bidang, pic, mulai.isoformat(), due.isoformat(), int(done)), row.get("id"), row.get("versi"))
+                except psycopg.Error:
+                    st.error("Penyimpanan gagal. Periksa koneksi database dan coba kembali.")
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.session_state.pop("snapshot", None)
+                    st.session_state.generation = st.session_state.get("generation", 0) + 1
+                    st.session_state.message = "Pekerjaan tersimpan."
+                    st.rerun()
+    st.stop()
+
+a, b = st.columns(2)
+f = a.selectbox("Sub bidang", ["Semua", *BIDANG])
+p = b.selectbox("PIC person", ["Semua", *PIC])
+
+@st.fragment(run_every="30s")
+def dashboard():
+    items = [r for r in tasks() if f in ("Semua", r["bidang"]) and p in ("Semua", r["pic"])]
+    urgent = [r for r in items if not r["selesai"] and days(r) <= 7]
+    a, b, c = st.columns(3)
+    a.metric("Terlambat", sum(days(r) < 0 for r in urgent))
+    b.metric("Jatuh tempo hari ini", sum(days(r) == 0 for r in urgent))
+    c.metric("Dalam 7 hari ke depan", sum(days(r) > 0 for r in urgent))
+    year = st.number_input("Tahun perencanaan", 1900, 2200, 2027)
+    if year != 2027:
+        st.caption("Daftar libur nasional dan cuti bersama tersedia untuk 2027 saja.")
+    view = st.radio("Tampilan", ["Peta tahunan", "Kalender deadline bulanan"], horizontal=True)
+    if view == "Peta tahunan":
+        yearly = sorted((r for r in items if r["mulai"] <= f"{year}-12-31" and r["tenggat"] >= f"{year}-01-01"),
+                        key=lambda r: (r["utama"].casefold(), r["mulai"], r["sub"].casefold()))
+        st.subheader(f"Peta pekerjaan enjiniring · {year}")
+        st.caption("Hijau menunjukkan rentang pelaksanaan, ◆ menandai tanggal deadline. Pada kepala tabel, abu-abu menandai akhir pekan, merah libur nasional, dan kuning cuti bersama. Arahkan kursor ke tanggal untuk keterangannya.")
+        css = """<style>
+        .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:100%;border-collapse:separate;border-spacing:0}
+        .daily th,.daily td{border:1px solid #d7e0e0;text-align:center;padding:3px;min-width:27px;font-size:13px}
+        .daily th:first-child{position:sticky;left:0;background:white;text-align:left;min-width:170px;max-width:230px}
+        .daily thead th,.daily thead th:first-child{background:#15585b;color:white}
+        .daily small{font-weight:normal}.daily .weekend{background:#e0e6eb;color:#334554}
+        .daily .holiday{background:#ffd8d5;color:#7b2027}.daily .leave{background:#ffe9ac;color:#654700}
+        .daily .group th{background:#e2efed}.daily .active{background:#9ad7c7}
+        .daily .due{background:#08665d;color:white}
+        </style>"""
+        parts = [css]
+        for month, name in enumerate(BULAN, 1):
+            parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly)])
+        st.html("".join(parts))
+    else:
+        month = st.selectbox("Bulan tenggat", range(1,13), (today.month-1 if year == today.year else 0), format_func=lambda m:BULAN[m-1])
+        html = '<div class="scroll"><div class="grid">'
+        for day in "Sen Sel Rab Kam Jum Sab Min".split():
+            html += f'<strong>{day}</strong>'
+        for week in calendar.Calendar().monthdayscalendar(year, month):
+            for d in week:
+                if not d:
+                    html += '<div></div>'
+                    continue
+                day = date(year, month, d)
+                note = keterangan(day)
+                tint = "#ffe3e2" if "Libur nasional" in note else "#fff0c9" if "Cuti bersama" in note else "#eaf0f4" if note else "transparent"
+                html += f'<section style="background:{tint}"><b>{"● " if day == today else ""}{d}</b><br><small>{escape(note)}</small>'
+                for r in items:
+                    if r["tenggat"] == day.isoformat():
+                        color = "#536776" if r["selesai"] else "#a12835" if days(r)<0 else "#905300" if days(r)<=7 else "#006962"
+                        html += f'<article style="border-color:{color}"><b>{escape(r["sub"])}</b><br>{escape(r["bidang"])} · {escape(r["pic"])}<br><small>{label(r)}</small></article>'
+                html += '</section>'
+        st.html("""<style>.scroll{overflow-x:auto}.grid{min-width:700px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}.grid strong{background:#095659;color:white;padding:6px}.grid section{border:1px solid #aababa66;border-radius:5px;padding:5px;min-height:75px}.grid article{border-left:3px solid;padding-left:5px;margin:6px 0;font-size:.84rem;overflow-wrap:anywhere}</style>""" + html + '</div></div>')
+    st.subheader("Perlu ditindaklanjuti")
+    st.caption("Seluruh pekerjaan terbuka yang terlambat atau jatuh tempo sampai H−7, termasuk lintas bulan. Pembaruan setiap 30 detik.")
+    if urgent:
+        st.dataframe([{"Tenggat":r["tenggat"], "Prioritas":label(r), "Sub pekerjaan":r["sub"], "Pekerjaan utama":r["utama"], "Sub bidang":r["bidang"], "PIC":r["pic"], "Mulai":r["mulai"]} for r in urgent], hide_index=True, use_container_width=True)
+    else:
+        st.info("Tidak ada tenggat dekat atau terlewat untuk filter ini.")
+dashboard()
