@@ -1,4 +1,5 @@
 import calendar
+from hashlib import sha256
 from datetime import date, datetime, timezone, timedelta
 from html import escape
 import psycopg
@@ -19,6 +20,14 @@ if not configured:
 BULAN = "Januari Februari Maret April Mei Juni Juli Agustus September Oktober November Desember".split()
 today = datetime.now(timezone(timedelta(hours=7))).date()
 
+def group_key(name):
+    return " ".join(name.split()).casefold()
+
+def group_hue(name):
+    key = group_key(name)
+    fixed = {"ai 2027": 210, "mpi": 275}
+    return fixed.get(key, int.from_bytes(sha256(key.encode()).digest()[:2], "big") % 360)
+
 def month_table(year, month, rows):
     dates = [date(year, month, d) for d in range(1, calendar.monthrange(year, month)[1] + 1)]
     parts = ['<div class="daily"><table><thead><tr><th>Sub pekerjaan / PIC</th>']
@@ -33,10 +42,11 @@ def month_table(year, month, rows):
         start, end = (date.fromisoformat(r[k]) for k in ("mulai", "tenggat"))
         if end < dates[0] or start > dates[-1]:
             continue
-        if r["utama"] != group:
-            group = r["utama"]
-            parts.append(f'<tr class="group"><th colspan="{len(dates)+1}">{escape(group)}</th></tr>')
-        parts.append(f'<tr><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)}<br>{start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
+        style = f'--h:{group_hue(r["utama"])}'
+        if group_key(r["utama"]) != group:
+            group = group_key(r["utama"])
+            parts.append(f'<tr class="group" style="{style}"><th colspan="{len(dates)+1}">{escape(r["utama"])}</th></tr>')
+        parts.append(f'<tr style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)}<br>{start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
         for day in dates:
             kind = "due" if day == end else "active" if start <= day < end else ""
             mark = "◆" if day == end else ""
@@ -123,9 +133,9 @@ def dashboard():
     view = st.radio("Tampilan", ["Peta tahunan", "Kalender deadline bulanan"], horizontal=True)
     if view == "Peta tahunan":
         yearly = sorted((r for r in items if r["mulai"] <= f"{year}-12-31" and r["tenggat"] >= f"{year}-01-01"),
-                        key=lambda r: (r["utama"].casefold(), r["mulai"], r["sub"].casefold()))
+                        key=lambda r: (group_key(r["utama"]), r["mulai"], r["sub"].casefold()))
         st.subheader(f"Peta pekerjaan enjiniring · {year}")
-        st.caption("Hijau menunjukkan rentang pelaksanaan, ◆ menandai tanggal deadline. Pada kepala tabel, abu-abu menandai akhir pekan, merah libur nasional, dan kuning cuti bersama. Arahkan kursor ke tanggal untuk keterangannya.")
+        st.caption("Warna batang mengikuti pekerjaan utama dan menunjukkan rentang pelaksanaan, ◆ menandai tanggal deadline. Pada kepala tabel, abu-abu menandai akhir pekan, merah libur nasional, dan kuning cuti bersama. Arahkan kursor ke tanggal untuk keterangannya.")
         css = """<style>
         .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:100%;border-collapse:separate;border-spacing:0}
         .daily th,.daily td{border:1px solid #d7e0e0;text-align:center;padding:3px;min-width:27px;font-size:13px}
@@ -133,8 +143,8 @@ def dashboard():
         .daily thead th,.daily thead th:first-child{background:#15585b;color:white}
         .daily small{font-weight:normal}.daily .weekend{background:#e0e6eb;color:#334554}
         .daily .holiday{background:#ffd8d5;color:#7b2027}.daily .leave{background:#ffe9ac;color:#654700}
-        .daily .group th{background:#e2efed}.daily .active{background:#9ad7c7}
-        .daily .due{background:#08665d;color:white}
+        .daily .group th{background:hsl(var(--h),58%,88%);color:#19232b;border-left:5px solid hsl(var(--h),58%,34%)}.daily .active{background:hsl(var(--h),60%,78%)}
+        .daily .due{background:hsl(var(--h),60%,30%);color:white}
         </style>"""
         parts = [css]
         for month, name in enumerate(BULAN, 1):
@@ -157,7 +167,7 @@ def dashboard():
                 for r in items:
                     if r["tenggat"] == day.isoformat():
                         color = "#536776" if r["selesai"] else "#a12835" if days(r)<0 else "#905300" if days(r)<=7 else "#006962"
-                        html += f'<article style="border-color:{color}"><b>{escape(r["sub"])}</b><br>{escape(r["bidang"])} · {escape(r["pic"])}<br><small>{label(r)}</small></article>'
+                        html += f'<article style="border-color:{color}"><small style="background:hsl({group_hue(r["utama"])},58%,88%);color:#19232b;padding:1px 4px">{escape(r["utama"])}</small><br><b>{escape(r["sub"])}</b><br>{escape(r["bidang"])} · {escape(r["pic"])}<br><small>{label(r)}</small></article>'
                 html += '</section>'
         st.html("""<style>.scroll{overflow-x:auto}.grid{min-width:700px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}.grid strong{background:#095659;color:white;padding:6px}.grid section{border:1px solid #aababa66;border-radius:5px;padding:5px;min-height:75px}.grid article{border-left:3px solid;padding-left:5px;margin:6px 0;font-size:.84rem;overflow-wrap:anywhere}</style>""" + html + '</div></div>')
     st.subheader("Perlu ditindaklanjuti")
