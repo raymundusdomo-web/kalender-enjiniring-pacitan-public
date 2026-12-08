@@ -1,5 +1,7 @@
-from uuid import uuid4
-from db import progress_cells, progress_entries, add_progress
+from uuid import UUID
+from pathlib import Path
+import streamlit.components.v1 as components
+from db import today_wib, progress_cells, progress_entries, add_progress
 import calendar
 from hashlib import sha256
 from datetime import date, datetime, timezone, timedelta
@@ -30,9 +32,12 @@ def group_hue(name):
     fixed = {"ai 2027": 210, "mpi": 275}
     return fixed.get(key, int.from_bytes(sha256(key.encode()).digest()[:2], "big") % 360)
 
+render_grid = components.declare_component("pacitan_grid", path=str(Path(__file__).resolve().parent / "kalender_ui"))
+
 def month_table(year, month, rows, marked, marked_months):
+    cutoff = today_wib()
     dates = [date(year, month, d) for d in range(1, calendar.monthrange(year, month)[1] + 1)]
-    parts = ['<div class="daily"><table><thead><tr><th>Sub pekerjaan / PIC</th>']
+    parts = ['<div class="daily"><table><thead><tr><th>Sub pekerjaan / PIC<span class="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Atur lebar kolom" title="Tarik untuk mengatur lebar kolom"></span></th>']
     for day in dates:
         note = keterangan(day)
         kind = "holiday" if "Libur nasional" in note else "leave" if "Cuti bersama" in note else "weekend" if note else ""
@@ -56,8 +61,12 @@ def month_table(year, month, rows, marked, marked_months):
             flag = " with-note" if has_note else ""
             desc = "Lihat progres" if has_note else "Tambah progres"
             title = escape(f"{desc} · {r['sub']} · {day:%d/%m/%Y} {keterangan(day)}")
-            url = f"?pekerjaan={int(r['id'])}&amp;tanggal={day.isoformat()}"
-            parts.append(f'<td class="daycell {kind}{flag}"><a target="_blank" rel="noopener" href="{url}" aria-label="{title}" title="{title}">{mark}</a></td>')
+            if day <= cutoff or has_note:
+                content = (f'<button type="button" data-id="{int(r["id"])}" data-day="{day.isoformat()}" '
+                           f'aria-label="{title}" title="{title}">{mark}</button>')
+            else:
+                content = mark
+            parts.append(f'<td class="daycell {kind}{flag}">{content}</td>')
 
         parts.append("</tr>")
     if group is None:
@@ -81,15 +90,9 @@ page = st.sidebar.radio("Menu", ["Kalender", "Tambah pekerjaan", "Ubah pekerjaan
 if message := st.session_state.pop("message", None):
     st.success(message)
 rows = tasks()
-if "pekerjaan" in st.query_params or "tanggal" in st.query_params:
-    try:
-        task_id = int(st.query_params.get("pekerjaan", ""))
-        day = date.fromisoformat(st.query_params.get("tanggal", ""))
-        task = next(r for r in rows if r["id"] == task_id)
-    except (ValueError, StopIteration):
-        st.error("Pekerjaan atau tanggal pada tautan tidak ditemukan.")
-        st.stop()
-    st.subheader("Catatan progres")
+@st.dialog("Catatan progres")
+def progress_dialog(task, day, event_id):
+    task_id = task["id"]
     st.text(task["sub"])
     st.caption(f"{task['utama']} · {task['bidang']} · {task['pic']} · {day:%d/%m/%Y}")
     for entry in progress_entries(task_id, day):
@@ -97,7 +100,10 @@ if "pekerjaan" in st.query_params or "tanggal" in st.query_params:
             stamp = entry["waktu"].astimezone(timezone(timedelta(hours=7)))
             st.caption(f'{entry["penulis"]} · {stamp:%d/%m/%Y %H:%M} WIB')
             st.text(entry["isi"])
-    token = st.session_state.setdefault("progress_token", str(uuid4()))
+    if day > today_wib():
+        st.info("Catatan lama dapat dibaca. Penambahan progres tersedia mulai tanggal tersebut (WIB).")
+        return
+    token = event_id
     with st.form(f"note-{token}"):
         actor = st.selectbox("Nama pencatat", PIC, index=None)
         body = st.text_area("Progres pekerjaan pada tanggal ini", max_chars=2000)
@@ -107,14 +113,14 @@ if "pekerjaan" in st.query_params or "tanggal" in st.query_params:
             else:
                 try:
                     add_progress(task_id, day, actor, body, token)
+                except ValueError as exc:
+                    st.error(str(exc))
                 except psycopg.Error:
                     st.error("Catatan belum terkonfirmasi. Coba simpan kembali.")
                 else:
-                    del st.session_state.progress_token
                     st.session_state.message = "Catatan progres tersimpan."
                     st.rerun()
-    st.caption("Kembali ke tab kalender untuk melihat penanda pada sel.")
-    st.stop()
+
 
 if page != "Kalender":
     row = {}
@@ -220,9 +226,7 @@ def dashboard():
                         key=lambda r: (group_key(r["utama"]), r["mulai"], r["sub"].casefold()))
         st.subheader(f"Peta pekerjaan enjiniring · {year}")
         st.caption("Warna batang mengikuti pekerjaan utama dan menunjukkan rentang pelaksanaan, ◆ menandai tanggal deadline. Pada kepala tabel, abu-abu menandai akhir pekan, merah libur nasional, dan kuning cuti bersama. Arahkan kursor ke tanggal untuk keterangannya.")
-        st.caption("Klik sel tanggal untuk membuka catatan progres di tab baru. Bingkai tebal menandai sel yang memiliki catatan.")
-        column_width = st.slider("Lebar kolom Sub pekerjaan / PIC", 160, 800, 360, 20,
-                                 format="%d px", key="task_column_width")
+        st.caption("Klik sel hari ini atau sebelumnya untuk mencatat progres. Tarik batas kanan kepala kolom Sub pekerjaan / PIC untuk mengatur lebarnya. Bingkai tebal menandai sel yang memiliki catatan.")
         css = """<style>
         .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:max-content;border-collapse:separate;border-spacing:0}
         .daily th,.daily td{border:1px solid #d7e0e0;text-align:center;padding:3px;min-width:27px;font-size:13px}
@@ -232,15 +236,25 @@ def dashboard():
         .daily .holiday{background:#ffd8d5;color:#7b2027}.daily .leave{background:#ffe9ac;color:#654700}
         .daily .group th{background:hsl(var(--h),58%,88%);color:#19232b;border-left:5px solid hsl(var(--h),58%,34%)}.daily .active{background:hsl(var(--h),60%,78%)}
         .daily .due{background:hsl(var(--h),60%,30%);color:white}
-        .daily td.daycell{position:relative;padding:0}.daily td.daycell a{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:inherit;text-decoration:none}
-        .daily td.with-note a{box-shadow:inset 0 0 0 3px #733500,inset 0 0 0 5px #ffe18c}
-        .daily td.daycell a:focus-visible,.daily td.daycell a:hover{outline:2px dashed #263045;outline-offset:-5px}
+        .daily td.daycell{position:relative;padding:0}.daily td.daycell button{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:inherit;text-decoration:none}
+        .daily td.with-note button{box-shadow:inset 0 0 0 3px #733500,inset 0 0 0 5px #ffe18c}
+        .daily td.daycell button:focus-visible,.daily td.daycell button:hover{outline:2px dashed #263045;outline-offset:-5px}
         @media(max-width:650px){.daily th:first-child{position:static}}
         </style>"""
-        parts = [css, f'<div style="--task-width:{column_width}px">']
+        parts = [css, "<div>"]
         for month, name in enumerate(BULAN, 1):
             parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly, marked, marked_months)])
-        st.html("".join(parts) + "</div>")
+        click = render_grid(markup="".join(parts) + "</div>", key="annual_grid", default=None)
+        if click and click.get("nonce") != st.session_state.get("last_cell_event"):
+            st.session_state.last_cell_event = click.get("nonce")
+            try:
+                event_id = str(UUID(click["nonce"]))
+                selected_day = date.fromisoformat(click["day"])
+                selected_task = next(r for r in yearly if r["id"] == int(click["id"]))
+            except (ValueError, TypeError, KeyError, StopIteration):
+                return
+            if selected_day.year == year and (selected_day <= today_wib() or (selected_task["id"], selected_day) in marked):
+                progress_dialog(selected_task, selected_day, event_id)
     else:
         month = st.selectbox("Bulan tenggat", range(1,13), (today.month-1 if year == today.year else 0), format_func=lambda m:BULAN[m-1])
         html = '<div class="scroll"><div class="grid">'

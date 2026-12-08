@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from psycopg.types.json import Jsonb
 import psycopg
 from psycopg.rows import dict_row
@@ -70,7 +71,12 @@ def progress_entries(task_id, day):
         return db.execute("""SELECT waktu, penulis, isi FROM kalender_progress
             WHERE task_id=%s AND hari=%s ORDER BY waktu, token""", (task_id, day)).fetchall()
 
+def today_wib():
+    return datetime.now(timezone(timedelta(hours=7))).date()
+
 def add_progress(task_id, day, actor, body, token):
+    if day > today_wib():
+        raise ValueError("Tanggal progres melewati hari ini (WIB).")
     with connect() as db:
         db.execute("""INSERT INTO kalender_progress(token,task_id,hari,penulis,isi)
             VALUES (%s,%s,%s,%s,%s) ON CONFLICT(token) DO NOTHING""",
