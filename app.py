@@ -174,21 +174,23 @@ def dashboard():
                         key=lambda r: (group_key(r["utama"]), r["mulai"], r["sub"].casefold()))
         st.subheader(f"Peta pekerjaan enjiniring · {year}")
         st.caption("Warna batang mengikuti pekerjaan utama dan menunjukkan rentang pelaksanaan, ◆ menandai tanggal deadline. Pada kepala tabel, abu-abu menandai akhir pekan, merah libur nasional, dan kuning cuti bersama. Arahkan kursor ke tanggal untuk keterangannya.")
+        column_width = st.slider("Lebar kolom Sub pekerjaan / PIC", 160, 800, 360, 20,
+                                 format="%d px", key="task_column_width")
         css = """<style>
-        .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:100%;border-collapse:separate;border-spacing:0}
+        .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:max-content;border-collapse:separate;border-spacing:0}
         .daily th,.daily td{border:1px solid #d7e0e0;text-align:center;padding:3px;min-width:27px;font-size:13px}
-        .daily th:first-child{position:sticky;left:0;background:white;text-align:left;width:clamp(285px,38vw,620px);min-width:clamp(285px,38vw,620px);color:#19232b}
-        .daily thead th,.daily thead th:first-child{background:#15585b;color:white}
+        .daily th:first-child{position:sticky;left:0;background:white;text-align:left;color:#19232b}
+        .daily tr:not(.group)>th:first-child{box-sizing:border-box;width:var(--task-width);min-width:var(--task-width);max-width:var(--task-width);overflow-wrap:anywhere}.daily thead th,.daily thead th:first-child{background:#15585b;color:white}
         .daily small{font-weight:normal}.daily .weekend{background:#e0e6eb;color:#334554}
         .daily .holiday{background:#ffd8d5;color:#7b2027}.daily .leave{background:#ffe9ac;color:#654700}
         .daily .group th{background:hsl(var(--h),58%,88%);color:#19232b;border-left:5px solid hsl(var(--h),58%,34%)}.daily .active{background:hsl(var(--h),60%,78%)}
         .daily .due{background:hsl(var(--h),60%,30%);color:white}
-        @media(max-width:650px){.daily th:first-child{min-width:220px;width:220px;position:static}}
+        @media(max-width:650px){.daily th:first-child{position:static}}
         </style>"""
-        parts = [css]
+        parts = [css, f'<div style="--task-width:{column_width}px">']
         for month, name in enumerate(BULAN, 1):
             parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly)])
-        st.html("".join(parts))
+        st.html("".join(parts) + "</div>")
     else:
         month = st.selectbox("Bulan tenggat", range(1,13), (today.month-1 if year == today.year else 0), format_func=lambda m:BULAN[m-1])
         html = '<div class="scroll"><div class="grid">'
