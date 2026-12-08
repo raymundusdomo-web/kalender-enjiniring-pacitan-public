@@ -1,5 +1,6 @@
 from uuid import UUID
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import streamlit.components.v1 as components
 from db import today_wib, progress_cells, progress_entries, add_progress
 import calendar
@@ -32,7 +33,58 @@ def group_hue(name):
     fixed = {"ai 2027": 210, "mpi": 275}
     return fixed.get(key, int.from_bytes(sha256(key.encode()).digest()[:2], "big") % 360)
 
-render_grid = components.declare_component("pacitan_grid", path=str(Path(__file__).resolve().parent / "kalender_ui"))
+GRID_HTML = r"""<!DOCTYPE html><html lang="id"><meta charset="utf-8"><style>
+*{box-sizing:border-box}body{font:14px system-ui,sans-serif;margin:0;color:#19232b;background:white}h4{margin:12px 0}
+.grip{position:absolute;right:0;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none;border-right:3px double white}
+.grip:focus-visible{outline:2px solid orange}body.dragging{user-select:none;cursor:col-resize}
+.daycell button{padding:0;border:none;background:transparent;cursor:pointer;font:inherit}
+.daily thead th:first-child{position:sticky;z-index:2}.daily tbody th:first-child{z-index:1}
+</style><main id="map"></main><script>
+const map=document.getElementById("map");
+const send=(type,data={})=>parent.postMessage({isStreamlitMessage:true,type,...data},"*");
+let width=360, previous="", drag=null;
+try {width=Number(localStorage.getItem("pacitan.column"))||360} catch {}
+function resize(value){
+  width=Math.min(800,Math.max(160,Math.round(value)));
+  map.style.setProperty("--task-width",width+"px");
+}
+resize(width);
+function saveWidth(){try{localStorage.setItem("pacitan.column",width)}catch{}}
+map.addEventListener("pointerdown",e=>{
+  const grip=e.target.closest(".grip"); if(!grip)return;
+  e.preventDefault();grip.setPointerCapture(e.pointerId);
+  drag={x:e.clientX,width,id:e.pointerId};document.body.classList.add("dragging");
+});
+map.addEventListener("pointermove",e=>{if(drag&&drag.id===e.pointerId)resize(drag.width+e.clientX-drag.x)});
+function end(){if(drag){saveWidth();drag=null;document.body.classList.remove("dragging")}}
+map.addEventListener("lostpointercapture",end);
+map.addEventListener("keydown",e=>{
+  if(e.target.matches(".grip")&&["ArrowLeft","ArrowRight"].includes(e.key)){
+    e.preventDefault();resize(width+(e.key==="ArrowLeft"?-10:10));saveWidth();
+  }
+});
+map.addEventListener("click",e=>{
+  const cell=e.target.closest("button[data-day]");if(!cell)return;
+  send("streamlit:setComponentValue",{dataType:"json",value:{id:cell.dataset.id,day:cell.dataset.day,nonce:crypto.randomUUID()}});
+});
+new ResizeObserver(()=>send("streamlit:setFrameHeight",{height:Math.ceil(map.getBoundingClientRect().height)+4})).observe(map);
+window.addEventListener("message",e=>{
+  if(e.source!==parent||e.data.type!=="streamlit:render")return;
+  const html=e.data.args.markup;
+  if(html!==previous){const offsets=Array.from(map.querySelectorAll(".daily"),el=>el.scrollLeft);
+    map.innerHTML=html; map.querySelectorAll(".daily").forEach((el,i)=>el.scrollLeft=offsets[i]||0);previous=html}
+});
+send("streamlit:componentReady",{apiVersion:1});
+</script></html>
+"""
+
+@st.cache_resource
+def component_assets():
+    directory = TemporaryDirectory(prefix="pacitan-grid-")
+    (Path(directory.name) / "index.html").write_text(GRID_HTML, encoding="utf-8")
+    return directory
+
+render_grid = components.declare_component("pacitan_grid", path=component_assets().name)
 
 def month_table(year, month, rows, marked, marked_months):
     cutoff = today_wib()
