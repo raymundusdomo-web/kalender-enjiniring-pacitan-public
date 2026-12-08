@@ -20,6 +20,11 @@ def initialize():
             id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES kalender_tasks(id),
             waktu TIMESTAMPTZ NOT NULL DEFAULT now(), pelapor TEXT NOT NULL,
             sebelum JSONB, sesudah JSONB NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS kalender_progress (
+            token UUID PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES kalender_tasks(id),
+            hari DATE NOT NULL, waktu TIMESTAMPTZ NOT NULL DEFAULT now(),
+            penulis TEXT NOT NULL, isi TEXT NOT NULL CHECK(length(trim(isi)) BETWEEN 1 AND 2000))""")
+        db.execute("CREATE INDEX IF NOT EXISTS kalender_progress_hari ON kalender_progress(hari, task_id)")
     return True
 
 def tasks():
@@ -53,3 +58,20 @@ def save(values, task_id, version, actor):
             raise ValueError("Isi catatan hasil pekerjaan sebelum closing.")
         db.execute("""INSERT INTO kalender_audit (task_id,pelapor,sebelum,sesudah)
             VALUES (%s,%s,%s,%s)""", (new["id"],actor,Jsonb(before) if before else None,Jsonb(new)))
+
+def progress_cells(year):
+    with connect() as db:
+        rows = db.execute("""SELECT DISTINCT task_id, hari FROM kalender_progress
+            WHERE hari BETWEEN %s AND %s""", (f"{year}-01-01", f"{year}-12-31"))
+        return {(r["task_id"], r["hari"]) for r in rows}
+
+def progress_entries(task_id, day):
+    with connect() as db:
+        return db.execute("""SELECT waktu, penulis, isi FROM kalender_progress
+            WHERE task_id=%s AND hari=%s ORDER BY waktu, token""", (task_id, day)).fetchall()
+
+def add_progress(task_id, day, actor, body, token):
+    with connect() as db:
+        db.execute("""INSERT INTO kalender_progress(token,task_id,hari,penulis,isi)
+            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(token) DO NOTHING""",
+            (token, task_id, day, actor, body.strip()))
