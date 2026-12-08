@@ -5,7 +5,7 @@ from html import escape
 import psycopg
 import streamlit as st
 from kalender_kerja import keterangan
-from db import tasks, save
+from db import tasks, save, history
 
 st.set_page_config(page_title="Kalender Enjiniring", layout="wide")
 BIDANG = ["SO", "MMRK", "CBM"]
@@ -46,7 +46,7 @@ def month_table(year, month, rows):
         if group_key(r["utama"]) != group:
             group = group_key(r["utama"])
             parts.append(f'<tr class="group" style="{style}"><th colspan="{len(dates)+1}">{escape(r["utama"])}</th></tr>')
-        parts.append(f'<tr style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)}<br>{start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
+        parts.append(f'<tr style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)} · {start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
         for day in dates:
             kind = "due" if day == end else "active" if start <= day < end else ""
             mark = "◆" if day == end else ""
@@ -57,7 +57,7 @@ def month_table(year, month, rows):
     return "".join(parts) + "</tbody></table></div>"
 
 def days(row):
-    return (date.fromisoformat(row["tenggat"]) - today).days
+    return (date.fromisoformat(row["tenggat"]) - datetime.now(timezone(timedelta(hours=7))).date()).days
 
 def label(row):
     n = days(row)
@@ -88,6 +88,25 @@ if page != "Kalender":
         row = st.session_state.snapshot
     form_id = f'{page}-{row.get("id")}-{row.get("versi")}-{st.session_state.get("generation", 0)}'
     st.header(page)
+    if row:
+        with st.expander("Detail pencatatan", expanded=False):
+            if st.checkbox("Tampilkan riwayat perubahan", key=f'audit-{row["id"]}'):
+                entries = []
+                for event in history(row["id"]):
+                    fields = {"mulai":"Tanggal mulai", "tenggat":"Deadline", "utama":"Pekerjaan utama",
+                              "sub":"Sub pekerjaan", "bidang":"Sub bidang", "pic":"PIC",
+                              "selesai":"Status selesai", "remark":"Catatan closing"}
+                    old, new = event["sebelum"], event["sesudah"]
+                    for key, name in fields.items():
+                        if old is None or old.get(key) != new.get(key):
+                            entries.append({"Waktu WIB":event["waktu"].astimezone(timezone(timedelta(hours=7))).strftime("%d/%m/%Y %H:%M:%S"),
+                                            "Nama yang diisi":event["pelapor"], "Kolom":name,
+                                            "Sebelumnya":str(old.get(key,"")) if old else "—",
+                                            "Sesudah":str(new.get(key,""))})
+                if entries:
+                    st.dataframe(entries, hide_index=True, use_container_width=True)
+                else:
+                    st.caption("Belum ada perubahan tercatat sejak fitur diaktifkan.")
     with st.form(form_id):
         a, b = st.columns(2)
         bidang = a.selectbox("PIC sub bidang", BIDANG, BIDANG.index(row.get("bidang", BIDANG[0])))
@@ -98,12 +117,15 @@ if page != "Kalender":
         mulai = a.date_input("Tanggal terbit / mulai", date.fromisoformat(row.get("mulai", (today if today.year == 2027 else date(2027, 1, 1)).isoformat())))
         due = b.date_input("Deadline", date.fromisoformat(row.get("tenggat", (today if today.year == 2027 else date(2027, 1, 1)).isoformat())))
         done = st.checkbox("Pekerjaan selesai", bool(row.get("selesai")))
+        remark = st.text_area("Catatan closing", row.get("remark",""), max_chars=2000,
+                              help="Isi hasil atau referensi penyelesaian saat menutup pekerjaan.")
+        actor = st.selectbox("Nama pengguna yang menyimpan", PIC, index=None, placeholder="Pilih nama Anda")
         if st.form_submit_button("Simpan pekerjaan", type="primary"):
             if not utama.strip() or not sub.strip() or due < mulai:
                 st.error("Isi kedua nama pekerjaan dan pilih deadline pada atau setelah tanggal mulai.")
             else:
                 try:
-                    save((utama.strip(), sub.strip(), bidang, pic, mulai.isoformat(), due.isoformat(), int(done)), row.get("id"), row.get("versi"))
+                    save((utama.strip(), sub.strip(), bidang, pic, mulai.isoformat(), due.isoformat(), int(done), remark.strip()), row.get("id"), row.get("versi"), actor or "")
                 except psycopg.Error:
                     st.error("Penyimpanan gagal. Periksa koneksi database dan coba kembali.")
                 except ValueError as exc:
@@ -127,6 +149,22 @@ def dashboard():
     a.metric("Terlambat", sum(days(r) < 0 for r in urgent))
     b.metric("Jatuh tempo hari ini", sum(days(r) == 0 for r in urgent))
     c.metric("Dalam 7 hari ke depan", sum(days(r) > 0 for r in urgent))
+    st.subheader("Perlu ditindaklanjuti")
+    st.caption("Seluruh pekerjaan terbuka yang terlambat atau jatuh tempo sampai H−7, termasuk lintas bulan. Pembaruan setiap 30 detik.")
+    if urgent:
+        st.dataframe([{"Tenggat":r["tenggat"], "Prioritas":label(r), "Sub pekerjaan":r["sub"], "Pekerjaan utama":r["utama"], "Sub bidang":r["bidang"], "PIC":r["pic"], "Mulai":r["mulai"]} for r in urgent], hide_index=True, use_container_width=True)
+    else:
+        st.info("Tidak ada tenggat dekat atau terlewat untuk filter ini.")
+    if urgent:
+        week = datetime.now(timezone(timedelta(hours=7))).date().isocalendar()[:2]
+        if st.session_state.get("reminder_week") != week:
+            st.toast(f"Pengingat mingguan: {len(urgent)} pekerjaan perlu ditindaklanjuti.")
+            st.session_state.reminder_week = week
+        with st.expander("Salin ringkasan untuk grup WA"):
+            lines = [f"Pengingat Enjiniring • {datetime.now(timezone(timedelta(hours=7))):%d/%m/%Y}"]
+            for task in urgent:
+                lines.append(f"• {task['sub']} — {task['pic']} ({task['bidang']}) | {task['tenggat']} | {label(task)}")
+            st.code("\n".join(lines), language=None)
     year = st.number_input("Tahun perencanaan", 1900, 2200, 2027)
     if year != 2027:
         st.caption("Daftar libur nasional dan cuti bersama tersedia untuk 2027 saja.")
@@ -139,12 +177,13 @@ def dashboard():
         css = """<style>
         .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:100%;border-collapse:separate;border-spacing:0}
         .daily th,.daily td{border:1px solid #d7e0e0;text-align:center;padding:3px;min-width:27px;font-size:13px}
-        .daily th:first-child{position:sticky;left:0;background:white;text-align:left;min-width:170px;max-width:230px}
+        .daily th:first-child{position:sticky;left:0;background:white;text-align:left;width:clamp(285px,38vw,620px);min-width:clamp(285px,38vw,620px);color:#19232b}
         .daily thead th,.daily thead th:first-child{background:#15585b;color:white}
         .daily small{font-weight:normal}.daily .weekend{background:#e0e6eb;color:#334554}
         .daily .holiday{background:#ffd8d5;color:#7b2027}.daily .leave{background:#ffe9ac;color:#654700}
         .daily .group th{background:hsl(var(--h),58%,88%);color:#19232b;border-left:5px solid hsl(var(--h),58%,34%)}.daily .active{background:hsl(var(--h),60%,78%)}
         .daily .due{background:hsl(var(--h),60%,30%);color:white}
+        @media(max-width:650px){.daily th:first-child{min-width:220px;width:220px;position:static}}
         </style>"""
         parts = [css]
         for month, name in enumerate(BULAN, 1):
@@ -170,10 +209,5 @@ def dashboard():
                         html += f'<article style="border-color:{color}"><small style="background:hsl({group_hue(r["utama"])},58%,88%);color:#19232b;padding:1px 4px">{escape(r["utama"])}</small><br><b>{escape(r["sub"])}</b><br>{escape(r["bidang"])} · {escape(r["pic"])}<br><small>{label(r)}</small></article>'
                 html += '</section>'
         st.html("""<style>.scroll{overflow-x:auto}.grid{min-width:700px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}.grid strong{background:#095659;color:white;padding:6px}.grid section{border:1px solid #aababa66;border-radius:5px;padding:5px;min-height:75px}.grid article{border-left:3px solid;padding-left:5px;margin:6px 0;font-size:.84rem;overflow-wrap:anywhere}</style>""" + html + '</div></div>')
-    st.subheader("Perlu ditindaklanjuti")
-    st.caption("Seluruh pekerjaan terbuka yang terlambat atau jatuh tempo sampai H−7, termasuk lintas bulan. Pembaruan setiap 30 detik.")
-    if urgent:
-        st.dataframe([{"Tenggat":r["tenggat"], "Prioritas":label(r), "Sub pekerjaan":r["sub"], "Pekerjaan utama":r["utama"], "Sub bidang":r["bidang"], "PIC":r["pic"], "Mulai":r["mulai"]} for r in urgent], hide_index=True, use_container_width=True)
-    else:
-        st.info("Tidak ada tenggat dekat atau terlewat untuk filter ini.")
+
 dashboard()
