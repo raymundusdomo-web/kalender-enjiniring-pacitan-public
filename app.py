@@ -102,14 +102,24 @@ send("streamlit:componentReady",{apiVersion:1});
 """
 
 @st.cache_resource
-def component_assets():
+def component_assets(html):
     directory = TemporaryDirectory(prefix="pacitan-grid-")
-    (Path(directory.name) / "index.html").write_text(GRID_HTML, encoding="utf-8")
+    (Path(directory.name) / "index.html").write_text(html, encoding="utf-8")
     return directory
 
-render_grid = components.declare_component("pacitan_grid", path=component_assets().name)
+render_grid = components.declare_component("pacitan_grid_" + sha256(GRID_HTML.encode()).hexdigest()[:12], path=component_assets(GRID_HTML).name)
 
-def month_table(year, month, rows, marked, marked_months):
+def group_dates(tasks):
+    spans = {}
+    for task in tasks:
+        key = group_key(task["utama"])
+        start, end = task["mulai"], task["tenggat"]
+        first, last = spans.get(key, (start, end))
+        spans[key] = (min(first, start), max(last, end))
+    return spans
+
+
+def month_table(year, month, rows, marked, marked_months, spans):
     cutoff = today_wib()
     dates = [date(year, month, d) for d in range(1, calendar.monthrange(year, month)[1] + 1)]
     parts = ['<div class="daily"><table><thead><tr><th>Pekerjaan utama / PIC<span class="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Atur lebar kolom" title="Tarik untuk mengatur lebar kolom"></span></th>']
@@ -127,7 +137,18 @@ def month_table(year, month, rows, marked, marked_months):
         style = f'--h:{group_hue(r["utama"])}'
         if group_key(r["utama"]) != group:
             group = group_key(r["utama"])
-            parts.append(f'<tr class="group" style="{style}"><th colspan="{len(dates)+1}"><button type="button" data-group="{year}-{month}-{escape(group, quote=True)}" aria-expanded="false">{escape(r["utama"])}</button></th></tr>')
+            first, last = map(date.fromisoformat, spans[group])
+            parts.append(
+                f'<tr class="group" style="{style}"><th><button type="button" '
+                f'data-group="{year}-{month}-{escape(group, quote=True)}" aria-expanded="false">'
+                f'{escape(r["utama"])}<br><small>Terbit {first:%d/%m/%Y} · Target selesai {last:%d/%m/%Y}</small>'
+                '</button></th>'
+            )
+            for day in dates:
+                kind = "due" if day == last else "active" if first <= day <= last else ""
+                symbol = "◆" if day == last else ""
+                parts.append(f'<td class="{kind}">{symbol}</td>')
+            parts.append("</tr>")
         parts.append(f'<tr hidden style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)} · {start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
         for day in dates:
             kind = "due" if day == end else "active" if start <= day < end else ""
@@ -267,7 +288,8 @@ p = b.selectbox("PIC person", ["Semua", *PIC])
 
 @st.fragment(run_every="30s")
 def dashboard():
-    items = [r for r in tasks() if f in ("Semua", r["bidang"]) and p in ("Semua", r["pic"])]
+    all_tasks = tasks()
+    items = [r for r in all_tasks if f in ("Semua", r["bidang"]) and p in ("Semua", r["pic"])]
     urgent = [r for r in items if not r["selesai"] and days(r) <= 7]
     a, b, c = st.columns(3)
     a.metric("Terlambat", sum(days(r) < 0 for r in urgent))
@@ -301,12 +323,12 @@ def dashboard():
                         key=lambda r: (group_key(r["utama"]), r["mulai"], r["sub"].casefold()))
         st.subheader(f"Peta pekerjaan enjiniring · {year}")
         st.caption("Warna batang mengikuti pekerjaan utama dan menunjukkan rentang pelaksanaan, ◆ menandai tanggal deadline. Pada kepala tabel, abu-abu menandai akhir pekan, merah libur nasional, dan kuning cuti bersama. Arahkan kursor ke tanggal untuk keterangannya.")
-        st.caption("Klik sel hari ini atau sebelumnya untuk mencatat progres. Tarik batas kanan kepala kolom Sub pekerjaan / PIC untuk mengatur lebarnya. Bingkai tebal menandai sel yang memiliki catatan.")
+        st.caption("Klik nama pekerjaan utama untuk membuka atau menutup rincian. Klik sel hari ini atau sebelumnya untuk mencatat progres. Tarik batas kanan kepala kolom Sub pekerjaan / PIC untuk mengatur lebarnya. Bingkai tebal menandai sel yang memiliki catatan.")
         css = """<style>
         .daily{overflow-x:auto;margin-bottom:1rem}.daily table{width:max-content;border-collapse:separate;border-spacing:0}
         .daily th,.daily td{border:1px solid #d7e0e0;text-align:center;padding:3px;min-width:27px;font-size:13px}
         .daily th:first-child{position:sticky;left:0;background:white;text-align:left;color:#19232b}
-        .daily tr:not(.group)>th:first-child{box-sizing:border-box;width:var(--task-width);min-width:var(--task-width);max-width:var(--task-width);overflow-wrap:anywhere}.daily thead th,.daily thead th:first-child{background:#15585b;color:white}
+        .daily tr>th:first-child{box-sizing:border-box;width:var(--task-width);min-width:var(--task-width);max-width:var(--task-width);overflow-wrap:anywhere}.daily thead th,.daily thead th:first-child{background:#15585b;color:white}
         .daily small{font-weight:normal}.daily .weekend{background:#e0e6eb;color:#334554}
         .daily .holiday{background:#ffd8d5;color:#7b2027}.daily .leave{background:#ffe9ac;color:#654700}
         .daily .group th{background:hsl(var(--h),58%,88%);color:#19232b;border-left:5px solid hsl(var(--h),58%,34%)}.daily .active{background:hsl(var(--h),60%,78%)}
@@ -316,9 +338,10 @@ def dashboard():
         .daily td.daycell button:focus-visible,.daily td.daycell button:hover{outline:2px dashed #263045;outline-offset:-5px}
         @media(max-width:650px){.daily th:first-child{position:static}}
         </style>"""
+        spans = group_dates(all_tasks)
         parts = [css, "<div>"]
         for month, name in enumerate(BULAN, 1):
-            parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly, marked, marked_months)])
+            parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly, marked, marked_months, spans)])
         click = render_grid(markup="".join(parts) + "</div>", key="annual_grid", default=None)
         if click and click.get("nonce") != st.session_state.get("last_cell_event"):
             st.session_state.last_cell_event = click.get("nonce")
