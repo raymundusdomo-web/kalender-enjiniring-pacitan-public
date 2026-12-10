@@ -39,6 +39,9 @@ GRID_HTML = r"""<!DOCTYPE html><html lang="id"><meta charset="utf-8"><style>
 .grip:focus-visible{outline:2px solid orange}body.dragging{user-select:none;cursor:col-resize}
 .daycell button{padding:0;border:none;background:transparent;cursor:pointer;font:inherit}
 .daily thead th:first-child{position:sticky;z-index:2}.daily tbody th:first-child{z-index:1}
+[hidden]{display:none!important}
+.group button{background:transparent;border:0;color:inherit;font:inherit;text-align:left;width:100%;cursor:pointer}
+.group button::before{content:"▸ ";}.group button[aria-expanded="true"]::before{content:"▾ ";}
 </style><main id="map"></main><script>
 const map=document.getElementById("map");
 const send=(type,data={})=>parent.postMessage({isStreamlitMessage:true,type,...data},"*");
@@ -63,7 +66,24 @@ map.addEventListener("keydown",e=>{
     e.preventDefault();resize(width+(e.key==="ArrowLeft"?-10:10));saveWidth();
   }
 });
+const openGroups = new Set();
+function toggleRows(button, open) {
+  button.setAttribute("aria-expanded", String(open));
+  let row = button.closest("tr").nextElementSibling;
+  while (row && !row.classList.contains("group")) {
+    row.hidden = !open;
+    row = row.nextElementSibling;
+  }
+}
 map.addEventListener("click",e=>{
+  const button = e.target.closest("button[data-group]");
+  if (button) {
+    const key = button.dataset.group;
+    const open = !openGroups.has(key);
+    if (open) openGroups.add(key); else openGroups.delete(key);
+    toggleRows(button, open);
+    return;
+  }
   const cell=e.target.closest("button[data-day]");if(!cell)return;
   send("streamlit:setComponentValue",{dataType:"json",value:{id:cell.dataset.id,day:cell.dataset.day,nonce:crypto.randomUUID()}});
 });
@@ -72,7 +92,10 @@ window.addEventListener("message",e=>{
   if(e.source!==parent||e.data.type!=="streamlit:render")return;
   const html=e.data.args.markup;
   if(html!==previous){const offsets=Array.from(map.querySelectorAll(".daily"),el=>el.scrollLeft);
-    map.innerHTML=html; map.querySelectorAll(".daily").forEach((el,i)=>el.scrollLeft=offsets[i]||0);previous=html}
+    map.innerHTML=html;
+    for (const button of map.querySelectorAll("button[data-group]")) {
+      if (openGroups.has(button.dataset.group)) toggleRows(button, true);
+    } map.querySelectorAll(".daily").forEach((el,i)=>el.scrollLeft=offsets[i]||0);previous=html}
 });
 send("streamlit:componentReady",{apiVersion:1});
 </script></html>
@@ -89,7 +112,7 @@ render_grid = components.declare_component("pacitan_grid", path=component_assets
 def month_table(year, month, rows, marked, marked_months):
     cutoff = today_wib()
     dates = [date(year, month, d) for d in range(1, calendar.monthrange(year, month)[1] + 1)]
-    parts = ['<div class="daily"><table><thead><tr><th>Sub pekerjaan / PIC<span class="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Atur lebar kolom" title="Tarik untuk mengatur lebar kolom"></span></th>']
+    parts = ['<div class="daily"><table><thead><tr><th>Pekerjaan utama / PIC<span class="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Atur lebar kolom" title="Tarik untuk mengatur lebar kolom"></span></th>']
     for day in dates:
         note = keterangan(day)
         kind = "holiday" if "Libur nasional" in note else "leave" if "Cuti bersama" in note else "weekend" if note else ""
@@ -104,8 +127,8 @@ def month_table(year, month, rows, marked, marked_months):
         style = f'--h:{group_hue(r["utama"])}'
         if group_key(r["utama"]) != group:
             group = group_key(r["utama"])
-            parts.append(f'<tr class="group" style="{style}"><th colspan="{len(dates)+1}">{escape(r["utama"])}</th></tr>')
-        parts.append(f'<tr style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)} · {start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
+            parts.append(f'<tr class="group" style="{style}"><th colspan="{len(dates)+1}"><button type="button" data-group="{year}-{month}-{escape(group, quote=True)}" aria-expanded="false">{escape(r["utama"])}</button></th></tr>')
+        parts.append(f'<tr hidden style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)} · {start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
         for day in dates:
             kind = "due" if day == end else "active" if start <= day < end else ""
             mark = "◆" if day == end else ""
