@@ -109,17 +109,7 @@ def component_assets(html):
 
 render_grid = components.declare_component("pacitan_grid_" + sha256(GRID_HTML.encode()).hexdigest()[:12], path=component_assets(GRID_HTML).name)
 
-def group_dates(tasks):
-    spans = {}
-    for task in tasks:
-        key = group_key(task["utama"])
-        start, end = task["mulai"], task["tenggat"]
-        first, last = spans.get(key, (start, end))
-        spans[key] = (min(first, start), max(last, end))
-    return spans
-
-
-def month_table(year, month, rows, marked, marked_months, spans):
+def month_table(year, month, rows, marked, marked_months):
     cutoff = today_wib()
     dates = [date(year, month, d) for d in range(1, calendar.monthrange(year, month)[1] + 1)]
     parts = ['<div class="daily"><table><thead><tr><th>Pekerjaan utama / PIC<span class="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Atur lebar kolom" title="Tarik untuk mengatur lebar kolom"></span></th>']
@@ -129,43 +119,47 @@ def month_table(year, month, rows, marked, marked_months, spans):
         weekday = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")[day.weekday()]
         parts.append(f'<th class="{kind}" title="{day:%d/%m/%Y} {note}">{day.day}<br><small>{weekday}</small></th>')
     parts.append("</tr></thead><tbody>")
-    group = None
+    groups = {}
     for r in rows:
         start, end = (date.fromisoformat(r[k]) for k in ("mulai", "tenggat"))
         if (end < dates[0] or start > dates[-1]) and (r["id"], month) not in marked_months:
             continue
-        style = f'--h:{group_hue(r["utama"])}'
-        if group_key(r["utama"]) != group:
-            group = group_key(r["utama"])
-            first, last = map(date.fromisoformat, spans[group])
-            parts.append(
-                f'<tr class="group" style="{style}"><th><button type="button" '
-                f'data-group="{year}-{month}-{escape(group, quote=True)}" aria-expanded="false">'
-                f'{escape(r["utama"])}<br><small>Terbit {first:%d/%m/%Y} · Target selesai {last:%d/%m/%Y}</small>'
-                '</button></th>'
-            )
-            for day in dates:
-                kind = "due" if day == last else "active" if first <= day <= last else ""
-                symbol = "◆" if day == last else ""
-                parts.append(f'<td class="{kind}">{symbol}</td>')
-            parts.append("</tr>")
-        parts.append(f'<tr hidden style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)} · {start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
-        for day in dates:
-            kind = "due" if day == end else "active" if start <= day < end else ""
-            mark = "◆" if day == end else ""
-            has_note = (r["id"], day) in marked
-            flag = " with-note" if has_note else ""
-            desc = "Lihat progres" if has_note else "Tambah progres"
-            title = escape(f"{desc} · {r['sub']} · {day:%d/%m/%Y} {keterangan(day)}")
-            if day <= cutoff or has_note:
-                content = (f'<button type="button" data-id="{int(r["id"])}" data-day="{day.isoformat()}" '
-                           f'aria-label="{title}" title="{title}">{mark}</button>')
-            else:
-                content = mark
-            parts.append(f'<td class="daycell {kind}{flag}">{content}</td>')
+        groups.setdefault(group_key(r["utama"]), []).append((r, start, end))
 
+    for group, entries in groups.items():
+        r = entries[0][0]
+        style = f'--h:{group_hue(r["utama"])}'
+        first = min(start for _, start, end in entries)
+        last = max(end for _, start, end in entries)
+        parts.append(
+            f'<tr class="group" style="{style}"><th><button type="button" '
+            f'data-group="{year}-{month}-{escape(group, quote=True)}" aria-expanded="false">'
+            f'{escape(r["utama"])}<br><small>Terbit {first:%d/%m/%Y} · Target selesai {last:%d/%m/%Y}</small>'
+            '</button></th>'
+        )
+        for day in dates:
+            kind = "due" if day == last else "active" if any(start <= day <= end for _, start, end in entries) else ""
+            symbol = "◆" if day == last else ""
+            parts.append(f'<td class="{kind}">{symbol}</td>')
         parts.append("</tr>")
-    if group is None:
+        for r, start, end in entries:
+            parts.append(f'<tr hidden style="{style}"><th>{escape(r["sub"])}<br><small>{escape(r["bidang"])} · {escape(r["pic"])} · {label(r)} · {start:%d/%m/%Y} – {end:%d/%m/%Y}</small></th>')
+            for day in dates:
+                kind = "due" if day == end else "active" if start <= day < end else ""
+                mark = "◆" if day == end else ""
+                has_note = (r["id"], day) in marked
+                flag = " with-note" if has_note else ""
+                desc = "Lihat progres" if has_note else "Tambah progres"
+                title = escape(f"{desc} · {r['sub']} · {day:%d/%m/%Y} {keterangan(day)}")
+                if day <= cutoff or has_note:
+                    content = (f'<button type="button" data-id="{int(r["id"])}" data-day="{day.isoformat()}" '
+                               f'aria-label="{title}" title="{title}">{mark}</button>')
+                else:
+                    content = mark
+                parts.append(f'<td class="daycell {kind}{flag}">{content}</td>')
+
+            parts.append("</tr>")
+    if not groups:
         parts.append(f'<tr><td colspan="{len(dates)+1}">Belum ada pekerjaan pada bulan ini untuk filter terpilih.</td></tr>')
     return "".join(parts) + "</tbody></table></div>"
 
@@ -338,10 +332,9 @@ def dashboard():
         .daily td.daycell button:focus-visible,.daily td.daycell button:hover{outline:2px dashed #263045;outline-offset:-5px}
         @media(max-width:650px){.daily th:first-child{position:static}}
         </style>"""
-        spans = group_dates(all_tasks)
         parts = [css, "<div>"]
         for month, name in enumerate(BULAN, 1):
-            parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly, marked, marked_months, spans)])
+            parts.extend([f"<h4>{name} {year}</h4>", month_table(year, month, yearly, marked, marked_months)])
         click = render_grid(markup="".join(parts) + "</div>", key="annual_grid", default=None)
         if click and click.get("nonce") != st.session_state.get("last_cell_event"):
             st.session_state.last_cell_event = click.get("nonce")
